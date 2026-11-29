@@ -526,18 +526,34 @@ def render_hud_overlay(
         cv2.addWeighted(heatmap_bgr, 0.35, bgr_frame, 0.65, 0, dst=bgr_frame)
 
     # 2. Spatial Object Bounding Box + Floating Tag (toggled with 'b')
+    num_shown = min(4, len(labels))
+    card_w = min(330, int(w * 0.48))
+    card_h = 84 + num_shown * 28
+    x0, y0 = 14, 14
+
     if show_bbox and bbox is not None and conf >= 35.0:
         draw_corner_brackets(bgr_frame, bbox, primary_color, thickness=2, corner_len=26)
         x1, y1, x2, y2 = bbox
         tag_text = f"{pred_label.upper()}  {conf:.1f}%"
         (tw, th), _ = cv2.getTextSize(tag_text, cv2.FONT_HERSHEY_DUPLEX, 0.58, 1)
-        tag_y1 = max(0, y1 - th - 12)
-        tag_y2 = tag_y1 + th + 10
-        cv2.rectangle(bgr_frame, (x1, tag_y1), (x1 + tw + 16, tag_y2), primary_color, -1)
+        tag_w = tw + 16
+        tag_h = th + 10
+
+        # Avoid overlapping the top-left HUD card: place tag at top-right if top-left collides
+        tag_x1 = x1
+        tag_y1 = max(0, y1 - tag_h - 2)
+        if tag_x1 < (x0 + card_w + 8) and tag_y1 < (y0 + card_h + 8):
+            tag_x1 = max(x1, x2 - tag_w)
+            if tag_x1 < (x0 + card_w + 8) and tag_y1 < (y0 + card_h + 8):
+                tag_y1 = min(h - 32 - tag_h, y2 + 4)
+        tag_x2 = min(w - 4, tag_x1 + tag_w)
+        tag_y2 = tag_y1 + tag_h
+
+        cv2.rectangle(bgr_frame, (tag_x1, tag_y1), (tag_x2, tag_y2), primary_color, -1)
         cv2.putText(
             bgr_frame,
             tag_text,
-            (x1 + 8, tag_y2 - 6),
+            (tag_x1 + 8, tag_y2 - 6),
             cv2.FONT_HERSHEY_DUPLEX,
             0.58,
             (15, 15, 15),
@@ -546,10 +562,6 @@ def render_hud_overlay(
         )
 
     # 3. Semi-transparent Top-Left HUD Card (Top-K Class Probability Bars)
-    num_shown = min(4, len(labels))
-    card_w = min(330, int(w * 0.48))
-    card_h = 84 + num_shown * 28
-    x0, y0 = 14, 14
 
     roi = bgr_frame[y0 : min(h, y0 + card_h), x0 : min(w, x0 + card_w)]
     dark_glass = np.full_like(roi, 18)

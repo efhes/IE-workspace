@@ -1,0 +1,13 @@
+{
+  "class_names": [
+    "ants",
+    "bees"
+  ],
+  "num_classes": 2,
+  "img_size": [
+    224,
+    224
+  ],
+  "model_name": "MobileNetV2_Aug",
+  "model_key": "MobileNetV2_Aug"
+}
