@@ -789,13 +789,9 @@ def main():
                 time.sleep(0.05)
                 continue
 
-            # PICamera returns RGB888; CVCamera (OpenCV VideoCapture) returns BGR
-            if ON_RASPBERRY_PI:
-                rgb_frame = raw_frame
-                bgr_display = cv2.cvtColor(raw_frame, cv2.COLOR_RGB2BGR)
-            else:
-                bgr_display = raw_frame
-                rgb_frame = cv2.cvtColor(raw_frame, cv2.COLOR_BGR2RGB)
+            # Both CVCamera (OpenCV VideoCapture) and PICamera (libcamera RGB888) deliver BGR byte order.
+            bgr_display = raw_frame
+            rgb_frame = cv2.cvtColor(raw_frame, cv2.COLOR_BGR2RGB)
 
             # Submit latest RGB frame to non-blocking inference worker
             worker.submit_rgb_frame(rgb_frame)
