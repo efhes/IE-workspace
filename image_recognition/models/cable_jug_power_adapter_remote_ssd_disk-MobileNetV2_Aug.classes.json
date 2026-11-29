@@ -1,0 +1,16 @@
+{
+  "class_names": [
+    "cable",
+    "jug",
+    "power_adapter",
+    "remote",
+    "ssd_disk"
+  ],
+  "num_classes": 5,
+  "img_size": [
+    224,
+    224
+  ],
+  "model_name": "MobileNetV2_Aug",
+  "model_key": "MobileNetV2_Aug"
+}
