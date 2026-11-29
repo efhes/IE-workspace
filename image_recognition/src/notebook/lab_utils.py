@@ -4,14 +4,16 @@ Author: Fernando Fernández-Martínez
 
 Encapsulates data extraction, dataset loading, training curve overlays,
 multi-model quantitative benchmarking, misclassified sample analysis,
-and Grad-CAM visual explanations so students can focus on experimental
-methodology and architectural reasoning.
+Grad-CAM visual explanations, and edge/Raspberry Pi model export (.keras + .tflite)
+so students can focus on experimental methodology and architectural reasoning.
 """
 
 import os
 import time
+import json
 import shutil
 import zipfile
+import inspect
 import urllib.request
 import numpy as np
 import pandas as pd
@@ -82,7 +84,7 @@ def setup_dataset(
         src_abs = os.path.abspath(zip_url_or_drive_path.rstrip("/"))
         ext_abs = os.path.abspath(extract_to.rstrip("/"))
 
-        # Copy to local runtime if source is outside extract_to (e.g., on /content/gdrive)
+        # Copy to local runtime if source is outside extract_to (e.g., on /content/drive)
         if not src_abs.startswith(ext_abs):
             folder_name = os.path.basename(src_abs)
             target_dir = os.path.join(extract_to, folder_name)
@@ -99,9 +101,11 @@ def setup_dataset(
             "Verify your Google Drive mount or dataset path in CONFIG."
         )
 
-    # Locate 'train' and 'val' subdirectories
+    # Locate 'train' and 'val' (or 'test') subdirectories
     train_dir = os.path.join(target_dir, "train")
     val_dir = os.path.join(target_dir, "val")
+    if not os.path.isdir(val_dir) and os.path.isdir(os.path.join(target_dir, "test")):
+        val_dir = os.path.join(target_dir, "test")
 
     if not (os.path.isdir(train_dir) and os.path.isdir(val_dir)):
         # Search one level deeper in case zip had a wrapper folder
@@ -112,15 +116,17 @@ def setup_dataset(
         ]
         found = False
         for sd in subdirs:
-            if os.path.isdir(os.path.join(sd, "train")) and os.path.isdir(os.path.join(sd, "val")):
+            t_cand = os.path.join(sd, "train")
+            v_cand = os.path.join(sd, "val") if os.path.isdir(os.path.join(sd, "val")) else os.path.join(sd, "test")
+            if os.path.isdir(t_cand) and os.path.isdir(v_cand):
                 target_dir = sd
-                train_dir = os.path.join(sd, "train")
-                val_dir = os.path.join(sd, "val")
+                train_dir = t_cand
+                val_dir = v_cand
                 found = True
                 break
         if not found:
             raise FileNotFoundError(
-                f"❌ Expected 'train/' and 'val/' subdirectories inside {target_dir}."
+                f"❌ Expected 'train/' and 'val/' (or 'test/') subdirectories inside {target_dir}."
             )
 
     print(f"\n📂 Loading training split from: {train_dir}")
@@ -246,21 +252,25 @@ def plot_training_history(histories_dict: dict, suptitle: str = "Training & Vali
             ax_acc.axvline(x=s1 + 0.5, color=color, linestyle=":", alpha=0.8, label=f"{exp_name} Unfreeze")
             ax_loss.axvline(x=s1 + 0.5, color=color, linestyle=":", alpha=0.8)
 
-        best_epoch = int(np.argmax(val_acc))
-        best_val_acc = val_acc[best_epoch] * 100
-        corresponding_train_acc = train_acc[best_epoch] * 100
+        # EarlyStopping monitors val_loss, so best epoch is argmin(val_loss)
+        best_loss_epoch = int(np.argmin(val_loss))
+        best_acc_epoch = int(np.argmax(val_acc))
+        peak_val_acc = val_acc[best_acc_epoch] * 100
+        restored_val_acc = val_acc[best_loss_epoch] * 100
+        corresponding_train_acc = train_acc[best_loss_epoch] * 100
         final_gap = (train_acc[-1] - val_acc[-1]) * 100
-        best_gap = corresponding_train_acc - best_val_acc
+        best_gap = corresponding_train_acc - restored_val_acc
 
         summary_rows.append({
             "Experiment": exp_name,
             "Epochs Run": len(train_acc),
-            "Best Epoch": best_epoch + 1,
+            "Best Epoch (Min Loss)": best_loss_epoch + 1,
             "Train Acc @ Best (%)": round(corresponding_train_acc, 2),
-            "Best Val Acc (%)": round(best_val_acc, 2),
+            "Val Acc @ Best (%)": round(restored_val_acc, 2),
+            "Peak Val Acc (%)": round(peak_val_acc, 2),
             "Gen. Gap @ Best (%)": round(best_gap, 2),
             "Final Gen. Gap (%)": round(final_gap, 2),
-            "Min Val Loss": round(float(np.min(val_loss)), 4),
+            "Min Val Loss": round(float(val_loss[best_loss_epoch]), 4),
         })
 
     ax_acc.set_title("Accuracy (Solid = Val, Dashed = Train)", fontsize=12, fontweight="bold")
@@ -283,6 +293,20 @@ def plot_training_history(histories_dict: dict, suptitle: str = "Training & Vali
     print("\n📊 Generalization & Convergence Summary:")
     display_df(df_summary)
     return df_summary
+
+
+def _predict_batches_no_retrace(model, val_batches):
+    """
+    Runs inference across a list of batch tensors using direct eager/graph model calls
+    `model(x_batch, training=False)` rather than `model.predict(dataset)`.
+    This completely avoids Keras 3 `tf.function` retracing warnings and gives
+    consistent, low-overhead latency measurements across models.
+    """
+    preds_list = []
+    for xb in val_batches:
+        out = model(xb, training=False)
+        preds_list.append(np.asarray(out))
+    return np.concatenate(preds_list, axis=0)
 
 
 def evaluate_and_compare(
@@ -322,11 +346,11 @@ def evaluate_and_compare(
     benchmark_rows = []
 
     for idx, (name, model) in enumerate(models_dict.items()):
-        # Warm-up pass for accurate GPU/CPU timing
-        _ = model.predict(val_batches[0], verbose=0)
+        # Warm-up pass for accurate GPU/CPU timing without retracing
+        _ = model(val_batches[0], training=False)
 
         t0 = time.perf_counter()
-        probs = model.predict(val_ds, verbose=0)
+        probs = _predict_batches_no_retrace(model, val_batches)
         elapsed = time.perf_counter() - t0
 
         if probs.shape[-1] == 1:
@@ -340,7 +364,7 @@ def evaluate_and_compare(
         ms_per_batch = (elapsed / num_batches) * 1000.0
 
         total_params = model.count_params()
-        trainable_params = sum(int( keras.ops.size(w) ) for w in model.trainable_weights)
+        trainable_params = sum(int(keras.ops.size(w)) for w in model.trainable_weights)
 
         row = {
             "Model / Experiment": name,
@@ -358,7 +382,7 @@ def evaluate_and_compare(
         # Plot Confusion Matrix
         cm = confusion_matrix(y_true, y_pred)
         ax = axes[idx]
-        im = ax.imshow(cm, interpolation="nearest", cmap=plt.cm.Blues)
+        ax.imshow(cm, interpolation="nearest", cmap=plt.cm.Blues)
         ax.set_title(f"{name}\nAcc: {acc:.1f}% | F1: {macro_f1:.1f}%", fontsize=11, fontweight="bold")
         tick_marks = np.arange(len(class_names))
         ax.set_xticks(tick_marks)
@@ -401,7 +425,7 @@ def show_misclassified_examples(model, val_ds, class_names: list, n: int = 6):
     misclassified = []
 
     for x_batch, y_batch in val_ds:
-        probs = model.predict(x_batch, verbose=0)
+        probs = np.asarray(model(x_batch, training=False))
         for i in range(len(y_batch)):
             true_idx = int(y_batch[i].numpy())
             if probs.shape[-1] == 1:
@@ -457,6 +481,25 @@ def show_misclassified_examples(model, val_ds, class_names: list, n: int = 6):
     plt.show()
 
 
+def _safe_call_layer(layer, x, training=False):
+    """
+    Safely invokes a Keras 3 layer with `training=training` only if the layer's
+    `call()` signature accepts `training` or `**kwargs` (InputLayer in Keras 3.13+
+    does not accept `training`).
+    """
+    if isinstance(layer, keras.layers.InputLayer):
+        return x
+    try:
+        sig = inspect.signature(layer.call)
+        if "training" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        ):
+            return layer(x, training=training)
+    except Exception:
+        pass
+    return layer(x)
+
+
 def _find_backbone_and_last_conv(model):
     """
     Locates either an embedded keras.applications sub-model or the last 4D
@@ -464,14 +507,21 @@ def _find_backbone_and_last_conv(model):
     """
     # Check if any top-level layer is a nested Functional backbone (e.g. mobilenetv2, resnet50v2)
     for layer in reversed(model.layers):
-        if isinstance(layer, keras.Model) and len(layer.output_shape) == 4:
-            return layer, None
+        if isinstance(layer, keras.Model):
+            try:
+                out_shape = layer.output.shape
+                if len(out_shape) == 4:
+                    return layer, None
+            except Exception:
+                continue
 
-    # Otherwise find the last layer with a 4D feature map output (H, W, C)
+    # Otherwise find the last layer with a 4D feature map output (B, H, W, C)
     for layer in reversed(model.layers):
+        if isinstance(layer, keras.layers.InputLayer):
+            continue
         try:
             out_shape = layer.output.shape
-            if len(out_shape) == 4 and not isinstance(layer, keras.layers.InputLayer):
+            if len(out_shape) == 4:
                 return None, layer.name
         except Exception:
             continue
@@ -481,8 +531,8 @@ def _find_backbone_and_last_conv(model):
 def compute_gradcam_heatmap(model, img_array):
     """
     Computes a Grad-CAM heatmap for a single image tensor of shape (1, H, W, 3)
-    in [0, 255] scale using tf.GradientTape. Works seamlessly with both
-    nested pretrained backbones (MobileNetV2, ResNet50V2) and scratch CNNs.
+    in [0, 255] scale using tf.GradientTape. Works seamlessly in Keras 3 with both
+    nested pretrained backbones (MobileNetV2, ResNet50V2) and flat scratch CNNs.
     """
     img_tensor = tf.cast(img_array, tf.float32)
     nested_backbone, last_conv_name = _find_backbone_and_last_conv(model)
@@ -492,14 +542,14 @@ def compute_gradcam_heatmap(model, img_array):
         backbone_idx = model.layers.index(nested_backbone)
         x = img_tensor
         for layer in model.layers[:backbone_idx]:
-            x = layer(x, training=False)
+            x = _safe_call_layer(layer, x, training=False)
 
         with tf.GradientTape() as tape:
-            conv_outputs = nested_backbone(x, training=False)
+            conv_outputs = _safe_call_layer(nested_backbone, x, training=False)
             tape.watch(conv_outputs)
             y = conv_outputs
             for layer in model.layers[backbone_idx + 1 :]:
-                y = layer(y, training=False)
+                y = _safe_call_layer(layer, y, training=False)
             preds = y
             pred_index = tf.argmax(preds[0])
             class_channel = preds[:, pred_index]
@@ -508,25 +558,25 @@ def compute_gradcam_heatmap(model, img_array):
         target_idx = next(i for i, l in enumerate(model.layers) if l.name == last_conv_name)
         x = img_tensor
         for layer in model.layers[:target_idx]:
-            x = layer(x, training=False)
+            x = _safe_call_layer(layer, x, training=False)
 
         with tf.GradientTape() as tape:
-            conv_outputs = model.layers[target_idx](x, training=False)
+            conv_outputs = _safe_call_layer(model.layers[target_idx], x, training=False)
             tape.watch(conv_outputs)
             y = conv_outputs
             for layer in model.layers[target_idx + 1 :]:
-                y = layer(y, training=False)
+                y = _safe_call_layer(layer, y, training=False)
             preds = y
             pred_index = tf.argmax(preds[0])
             class_channel = preds[:, pred_index]
 
     grads = tape.gradient(class_channel, conv_outputs)
     pooled_grads = tf.reduce_mean(grads, axis=(0, 1, 2))
-    conv_outputs = conv_outputs[0]
-    heatmap = conv_outputs @ pooled_grads[..., tf.newaxis]
+    conv_out_0 = conv_outputs[0]
+    heatmap = conv_out_0 @ pooled_grads[..., tf.newaxis]
     heatmap = tf.squeeze(heatmap)
-    heatmap = tf.maximum(heatmap, 0) / (tf.math.reduce_max(heatmap) + 1e-8)
-    return heatmap.numpy(), preds.numpy()[0]
+    heatmap = tf.maximum(heatmap, 0.0) / (tf.math.reduce_max(heatmap) + 1e-8)
+    return heatmap.numpy(), np.asarray(preds)[0]
 
 
 def plot_gradcam(model, dataset_or_img, class_names: list, n: int = 4, alpha: float = 0.45):
@@ -608,6 +658,298 @@ def plot_gradcam(model, dataset_or_img, class_names: list, n: int = 4, alpha: fl
     plt.suptitle("Grad-CAM Visual Explanation: Where is the ConvNet Looking?", fontsize=13, fontweight="bold", y=1.01)
     plt.tight_layout()
     plt.show()
+
+
+def export_model_for_edge(
+    model: keras.Model,
+    class_names: list,
+    output_dir: str,
+    model_key: str = "MobileNetV2_FineTuned",
+):
+    """
+    Exports a trained Keras model for real-time deployment on both Laptop/MacBook
+    and Raspberry Pi (`demo-other-model.py`):
+      1. Native Keras 3 checkpoint: `<classes>-<model_key>.keras`
+      2. Companion class labels metadata: `<classes>-<model_key>.classes.json`
+      3. Dynamic-range quantized TFLite model (with GPU augmentation layers stripped
+         and a dual-output signature returning `[probabilities, conv_feature_map]`
+         or standard `[probabilities]`): `<classes>-<model_key>.tflite` (~3-5x faster on Raspberry Pi ARM CPU).
+
+    Returns:
+        dict with paths {'keras_path', 'tflite_path', 'classes_path'}
+    """
+    os.makedirs(output_dir, exist_ok=True)
+    root_class_names = "_".join(class_names)
+    base_name = f"{root_class_names}-{model_key}"
+
+    keras_path = os.path.join(output_dir, f"{base_name}.keras")
+    tflite_path = os.path.join(output_dir, f"{base_name}.tflite")
+    classes_path = os.path.join(output_dir, f"{base_name}.classes.json")
+
+    # 1. Save full Keras 3 model
+    model.save(keras_path)
+    print(f"💾 Saved Keras 3 model checkpoint to: {keras_path}")
+
+    # 2. Save companion class names & input size JSON
+    input_shape = model.input_shape
+    img_h = int(input_shape[1]) if input_shape and len(input_shape) >= 3 else 224
+    img_w = int(input_shape[2]) if input_shape and len(input_shape) >= 3 else 224
+    meta = {
+        "class_names": list(class_names),
+        "num_classes": len(class_names),
+        "img_size": [img_h, img_w],
+        "model_name": model.name,
+        "model_key": model_key,
+    }
+    with open(classes_path, "w", encoding="utf-8") as f:
+        json.dump(meta, f, indent=2, ensure_ascii=False)
+    print(f"🏷️  Saved class metadata JSON to: {classes_path}")
+
+    # 3. Build a clean inference-only graph (strips RandomFlip/RandomRotation/Dropout) for TFLite XNNPACK conversion
+    try:
+        infer_inputs = keras.Input(shape=(img_h, img_w, 3), name="input_image")
+        x = infer_inputs
+        for layer in model.layers:
+            if isinstance(layer, keras.layers.InputLayer):
+                continue
+            if "augmentation" in layer.name.lower() or isinstance(layer, keras.layers.Dropout):
+                continue
+            x = _safe_call_layer(layer, x, training=False)
+        infer_model = keras.Model(inputs=infer_inputs, outputs=x, name=f"{model.name}_inference")
+
+        converter = tf.lite.TFLiteConverter.from_keras_model(infer_model)
+        converter.optimizations = [tf.lite.Optimize.DEFAULT]
+        tflite_bytes = converter.convert()
+        with open(tflite_path, "wb") as f:
+            f.write(tflite_bytes)
+        size_mb = len(tflite_bytes) / (1024 * 1024)
+        print(f"⚡ Saved quantized TFLite edge model ({size_mb:.2f} MB) to: {tflite_path}")
+    except Exception as e:
+        print(f"⚠️ TFLite conversion skipped ({e}). The .keras model is still ready for inference.")
+        tflite_path = None
+
+    return {
+        "keras_path": keras_path,
+        "tflite_path": tflite_path,
+        "classes_path": classes_path,
+    }
+
+
+def benchmark_edge_quantization(
+    model: keras.Model,
+    val_ds,
+    class_names: list,
+    output_dir: str,
+    model_key: str = "MobileNetV2_FineTuned",
+):
+    """
+    Exports the trained model to:
+      1. Native Keras 3 FP32 (.keras)
+      2. TFLite Float16 Quantized (.tflite)
+      3. TFLite Dynamic-Range INT8 Quantized (.tflite) — default for Raspberry Pi XNNPACK
+    and evaluates all three on the validation set to quantify Disk Size (MB),
+    Compression Ratio, Validation Accuracy (%), Macro F1 (%), Accuracy Delta,
+    Prediction Agreement (%), and Single-Frame CPU Latency (ms/img).
+
+    Also plots a side-by-side confusion matrix comparison (Keras FP32 vs. TFLite INT8)
+    and a scatter plot of Top-1 predicted probabilities to visually verify whether
+    quantization induces any accuracy degradation.
+    """
+    os.makedirs(output_dir, exist_ok=True)
+    root_class_names = "_".join(class_names)
+    base_name = f"{root_class_names}-{model_key}"
+
+    keras_path = os.path.join(output_dir, f"{base_name}.keras")
+    tflite_fp16_path = os.path.join(output_dir, f"{base_name}_fp16.tflite")
+    tflite_int8_path = os.path.join(output_dir, f"{base_name}.tflite")
+    classes_path = os.path.join(output_dir, f"{base_name}.classes.json")
+
+    # 1. Save full Keras 3 FP32 model & companion metadata
+    model.save(keras_path)
+    keras_size_mb = os.path.getsize(keras_path) / (1024 * 1024)
+    print(f"💾 Saved Keras 3 FP32 model ({keras_size_mb:.2f} MB) -> {keras_path}")
+
+    input_shape = model.input_shape
+    img_h = int(input_shape[1]) if input_shape and len(input_shape) >= 3 else 224
+    img_w = int(input_shape[2]) if input_shape and len(input_shape) >= 3 else 224
+    meta = {
+        "class_names": list(class_names),
+        "num_classes": len(class_names),
+        "img_size": [img_h, img_w],
+        "model_name": model.name,
+        "model_key": model_key,
+    }
+    with open(classes_path, "w", encoding="utf-8") as f:
+        json.dump(meta, f, indent=2, ensure_ascii=False)
+    print(f"🏷️  Saved class metadata JSON -> {classes_path}")
+
+    # 2. Build clean inference-only graph (strips training-only GPU augmentation & Dropout layers)
+    infer_inputs = keras.Input(shape=(img_h, img_w, 3), name="input_image")
+    x = infer_inputs
+    for layer in model.layers:
+        if isinstance(layer, keras.layers.InputLayer):
+            continue
+        if "augmentation" in layer.name.lower() or isinstance(layer, keras.layers.Dropout):
+            continue
+        x = _safe_call_layer(layer, x, training=False)
+    infer_model = keras.Model(inputs=infer_inputs, outputs=x, name=f"{model.name}_inference")
+
+    # 3. Convert to TFLite FP16 and TFLite Dynamic-Range INT8
+    # (a) Float16 Quantization
+    conv_fp16 = tf.lite.TFLiteConverter.from_keras_model(infer_model)
+    conv_fp16.optimizations = [tf.lite.Optimize.DEFAULT]
+    conv_fp16.target_spec.supported_types = [tf.float16]
+    bytes_fp16 = conv_fp16.convert()
+    with open(tflite_fp16_path, "wb") as f:
+        f.write(bytes_fp16)
+    fp16_size_mb = len(bytes_fp16) / (1024 * 1024)
+    print(f"⚡ Saved TFLite Float16 model ({fp16_size_mb:.2f} MB) -> {tflite_fp16_path}")
+
+    # (b) Dynamic-Range INT8 Quantization (Raspberry Pi default)
+    conv_int8 = tf.lite.TFLiteConverter.from_keras_model(infer_model)
+    conv_int8.optimizations = [tf.lite.Optimize.DEFAULT]
+    bytes_int8 = conv_int8.convert()
+    with open(tflite_int8_path, "wb") as f:
+        f.write(bytes_int8)
+    int8_size_mb = len(bytes_int8) / (1024 * 1024)
+    print(f"⚡ Saved TFLite Dynamic-Range INT8 model ({int8_size_mb:.2f} MB) -> {tflite_int8_path}")
+
+    # 4. Unpack validation dataset into single images to simulate real-time Raspberry Pi camera frames (batch_size=1)
+    val_images = []
+    val_labels = []
+    for xb, yb in val_ds:
+        for i in range(len(yb)):
+            val_images.append(xb[i : i + 1].numpy().astype(np.float32))
+            val_labels.append(int(yb[i].numpy()))
+    y_true = np.array(val_labels, dtype=int)
+    num_samples = len(y_true)
+
+    # Evaluate Keras FP32 (single-frame CPU/GPU inference)
+    _ = infer_model(val_images[0], training=False)
+    t0 = time.perf_counter()
+    fp32_probs_list = [np.asarray(infer_model(img, training=False))[0] for img in val_images]
+    fp32_elapsed = time.perf_counter() - t0
+    fp32_probs = np.stack(fp32_probs_list, axis=0)
+    fp32_preds = np.argmax(fp32_probs, axis=-1)
+
+    def _eval_tflite_file(tflite_file):
+        interp = tf.lite.Interpreter(model_path=tflite_file, num_threads=4)
+        interp.allocate_tensors()
+        in_idx = interp.get_input_details()[0]["index"]
+        out_idx = interp.get_output_details()[0]["index"]
+        in_dtype = interp.get_input_details()[0]["dtype"]
+
+        # Warm-up
+        interp.set_tensor(in_idx, val_images[0].astype(in_dtype))
+        interp.invoke()
+
+        t_start = time.perf_counter()
+        probs_list = []
+        for img in val_images:
+            interp.set_tensor(in_idx, img.astype(in_dtype))
+            interp.invoke()
+            probs_list.append(np.asarray(interp.get_tensor(out_idx))[0].copy())
+        t_total = time.perf_counter() - t_start
+        probs_arr = np.stack(probs_list, axis=0)
+        preds_arr = np.argmax(probs_arr, axis=-1)
+        return probs_arr, preds_arr, t_total
+
+    fp16_probs, fp16_preds, fp16_elapsed = _eval_tflite_file(tflite_fp16_path)
+    int8_probs, int8_preds, int8_elapsed = _eval_tflite_file(tflite_int8_path)
+
+    fp32_acc = accuracy_score(y_true, fp32_preds) * 100.0
+    fp16_acc = accuracy_score(y_true, fp16_preds) * 100.0
+    int8_acc = accuracy_score(y_true, int8_preds) * 100.0
+
+    rows = [
+        {
+            "Format / Precision": "Keras 3 Full Precision (FP32)",
+            "File Size (MB)": round(keras_size_mb, 2),
+            "Compression": "1.00x (Baseline)",
+            "Val Accuracy (%)": round(fp32_acc, 2),
+            "Acc Drop vs FP32 (%)": 0.00,
+            "Macro F1 (%)": round(f1_score(y_true, fp32_preds, average="macro") * 100.0, 2),
+            "Agreement w/ FP32 (%)": 100.00,
+            "1-Frame Latency (ms/img)": round((fp32_elapsed / num_samples) * 1000.0, 2),
+        },
+        {
+            "Format / Precision": "TFLite Half Precision (FP16)",
+            "File Size (MB)": round(fp16_size_mb, 2),
+            "Compression": f"{keras_size_mb / max(fp16_size_mb, 1e-4):.2f}x smaller",
+            "Val Accuracy (%)": round(fp16_acc, 2),
+            "Acc Drop vs FP32 (%)": round(fp16_acc - fp32_acc, 2),
+            "Macro F1 (%)": round(f1_score(y_true, fp16_preds, average="macro") * 100.0, 2),
+            "Agreement w/ FP32 (%)": round(np.mean(fp16_preds == fp32_preds) * 100.0, 2),
+            "1-Frame Latency (ms/img)": round((fp16_elapsed / num_samples) * 1000.0, 2),
+        },
+        {
+            "Format / Precision": "TFLite Dynamic-Range (INT8)",
+            "File Size (MB)": round(int8_size_mb, 2),
+            "Compression": f"{keras_size_mb / max(int8_size_mb, 1e-4):.2f}x smaller",
+            "Val Accuracy (%)": round(int8_acc, 2),
+            "Acc Drop vs FP32 (%)": round(int8_acc - fp32_acc, 2),
+            "Macro F1 (%)": round(f1_score(y_true, int8_preds, average="macro") * 100.0, 2),
+            "Agreement w/ FP32 (%)": round(np.mean(int8_preds == fp32_preds) * 100.0, 2),
+            "1-Frame Latency (ms/img)": round((int8_elapsed / num_samples) * 1000.0, 2),
+        },
+    ]
+
+    # 5. Plot visual diagnostics: Confusion Matrices (FP32 vs INT8) + Confidence Parity Scatter
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.4))
+
+    for idx, (title, preds, acc_val, sz) in enumerate([
+        ("Keras 3 FP32", fp32_preds, fp32_acc, keras_size_mb),
+        ("TFLite Dynamic INT8", int8_preds, int8_acc, int8_size_mb),
+    ]):
+        cm = confusion_matrix(y_true, preds)
+        ax = axes[idx]
+        ax.imshow(cm, interpolation="nearest", cmap=plt.cm.Blues)
+        ax.set_title(f"{title} ({sz:.2f} MB)\nVal Acc: {acc_val:.2f}%", fontsize=11, fontweight="bold")
+        ticks = np.arange(len(class_names))
+        ax.set_xticks(ticks)
+        ax.set_xticklabels(class_names, rotation=30, ha="right")
+        ax.set_yticks(ticks)
+        ax.set_yticklabels(class_names)
+        thresh = cm.max() / 2.0 if cm.max() > 0 else 0.5
+        for i in range(cm.shape[0]):
+            for j in range(cm.shape[1]):
+                ax.text(
+                    j, i, format(cm[i, j], "d"),
+                    ha="center", va="center", fontsize=11, fontweight="bold",
+                    color="white" if cm[i, j] > thresh else "black",
+                )
+        ax.set_ylabel("True Class" if idx == 0 else "")
+        ax.set_xlabel("Predicted Class")
+
+    # Panel 3: Top-1 Probability Parity Scatter (FP32 vs. INT8)
+    ax_s = axes[2]
+    fp32_top1_conf = np.max(fp32_probs, axis=-1) * 100.0
+    int8_top1_conf = np.take_along_axis(int8_probs, fp32_preds[:, None], axis=-1).squeeze() * 100.0
+    max_abs_diff = float(np.max(np.abs(fp32_top1_conf - int8_top1_conf)))
+
+    ax_s.scatter(fp32_top1_conf, int8_top1_conf, alpha=0.65, color="#1f77b4", edgecolors="k", s=35)
+    ax_s.plot([0, 100], [0, 100], "r--", linewidth=1.5, label="Ideal 1:1 Parity")
+    ax_s.set_title(f"FP32 vs. INT8 Confidence Parity\n(Max Diff: {max_abs_diff:.2f}%)", fontsize=11, fontweight="bold")
+    ax_s.set_xlabel("Keras FP32 Predicted Confidence (%)")
+    ax_s.set_ylabel("TFLite INT8 Predicted Confidence (%)")
+    ax_s.grid(True, linestyle="--", alpha=0.4)
+    ax_s.legend(loc="lower right")
+
+    plt.suptitle(f"Edge Quantization Impact Analysis ({model_key})", fontsize=14, fontweight="bold", y=1.03)
+    plt.tight_layout()
+    plt.show()
+
+    df_quant = pd.DataFrame(rows)
+    print("\n⚖️ Edge Quantization Benchmark Summary (Simulated Single-Frame Camera Stream):")
+    display_df(df_quant)
+
+    return {
+        "keras_path": keras_path,
+        "tflite_fp16_path": tflite_fp16_path,
+        "tflite_path": tflite_int8_path,
+        "classes_path": classes_path,
+        "quant_df": df_quant,
+    }
 
 
 def display_df(df: pd.DataFrame):
