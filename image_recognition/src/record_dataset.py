@@ -66,7 +66,7 @@ from cameras import CVCamera, PICamera, CameraConfig
 # ---------------------------------------------------------------------------
 # 5 classes by default (4 desk objects + 'background' so real-time inference
 # handles empty scenes cleanly). Remove 'background' or pass `--classes` for 4 classes.
-DEFAULT_CLASSES = ["bottle", "mouse", "pencilcase", "raspberry", "background"]
+DEFAULT_CLASSES = ["remote", "cable", "jug", "ssd_disk", "power_adapter"]
 DEFAULT_DATASET_DIR = os.path.join(PROJECT_DIR, "data", "new_dataset")
 DEFAULT_NUM_IMAGES_PER_CLASS = 60     # 60 imgs @ 0.5s = 30s/class (~2.5 min for 5 classes)
 DEFAULT_TRAIN_PERCENTAGE = 75         # 75% train (45) / 25% val (15) per class

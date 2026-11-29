@@ -1,0 +1,42 @@
+{
+  "created_at": "2026-11-29T18:15:00",
+  "platform": "darwin",
+  "classes": [
+    "cable",
+    "jug",
+    "power_adapter",
+    "remote",
+    "ssd_disk"
+  ],
+  "split_mode": "block",
+  "train_percentage": 75,
+  "capture_interval_sec": 0.5,
+  "saved_max_side_px": 640,
+  "counts": {
+    "remote": {
+      "train": 45,
+      "val": 15,
+      "total": 60
+    },
+    "cable": {
+      "train": 45,
+      "val": 15,
+      "total": 60
+    },
+    "jug": {
+      "train": 45,
+      "val": 15,
+      "total": 60
+    },
+    "ssd_disk": {
+      "train": 45,
+      "val": 15,
+      "total": 60
+    },
+    "power_adapter": {
+      "train": 45,
+      "val": 15,
+      "total": 60
+    }
+  }
+}
