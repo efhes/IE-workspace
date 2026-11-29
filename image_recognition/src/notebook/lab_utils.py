@@ -8,12 +8,15 @@ Grad-CAM visual explanations, and edge/Raspberry Pi model export (.keras + .tfli
 so students can focus on experimental methodology and architectural reasoning.
 """
 
+import io
 import os
 import time
 import json
 import shutil
 import zipfile
 import inspect
+import warnings
+import contextlib
 import urllib.request
 import numpy as np
 import pandas as pd
@@ -660,6 +663,51 @@ def plot_gradcam(model, dataset_or_img, class_names: list, n: int = 4, alpha: fl
     plt.show()
 
 
+def _convert_tflite_quiet(converter):
+    """
+    Runs `converter.convert()` while suppressing TensorFlow SavedModel's verbose
+    `Captures: ... TensorSpec` stdout/stderr diagnostic dumps in Keras 3 / TF 2.20+.
+    """
+    tf_logger = tf.get_logger()
+    prev_tf_level = tf_logger.level
+    tf_logger.setLevel("ERROR")
+    absl_mod = None
+    prev_absl_level = None
+    try:
+        from absl import logging as absl_logging
+        absl_mod = absl_logging
+        prev_absl_level = absl_logging.get_verbosity()
+        absl_logging.set_verbosity(absl_logging.ERROR)
+    except Exception:
+        pass
+
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return converter.convert()
+    finally:
+        tf_logger.setLevel(prev_tf_level)
+        if absl_mod is not None and prev_absl_level is not None:
+            absl_mod.set_verbosity(prev_absl_level)
+
+
+def _create_tflite_interpreter(model_path: str, num_threads: int = 4):
+    """
+    Creates a TFLite/LiteRT interpreter, preferring `ai_edge_litert` if installed
+    and otherwise falling back to `tf.lite.Interpreter` without deprecation spam.
+    """
+    try:
+        from ai_edge_litert.interpreter import Interpreter as LiteRTInterpreter
+        return LiteRTInterpreter(model_path=model_path, num_threads=num_threads)
+    except ImportError:
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                category=UserWarning,
+                message=".*tf.lite.Interpreter is deprecated.*",
+            )
+            return tf.lite.Interpreter(model_path=model_path, num_threads=num_threads)
+
+
 def export_model_for_edge(
     model: keras.Model,
     class_names: list,
@@ -719,7 +767,7 @@ def export_model_for_edge(
 
         converter = tf.lite.TFLiteConverter.from_keras_model(infer_model)
         converter.optimizations = [tf.lite.Optimize.DEFAULT]
-        tflite_bytes = converter.convert()
+        tflite_bytes = _convert_tflite_quiet(converter)
         with open(tflite_path, "wb") as f:
             f.write(tflite_bytes)
         size_mb = len(tflite_bytes) / (1024 * 1024)
@@ -799,7 +847,7 @@ def benchmark_edge_quantization(
     conv_fp16 = tf.lite.TFLiteConverter.from_keras_model(infer_model)
     conv_fp16.optimizations = [tf.lite.Optimize.DEFAULT]
     conv_fp16.target_spec.supported_types = [tf.float16]
-    bytes_fp16 = conv_fp16.convert()
+    bytes_fp16 = _convert_tflite_quiet(conv_fp16)
     with open(tflite_fp16_path, "wb") as f:
         f.write(bytes_fp16)
     fp16_size_mb = len(bytes_fp16) / (1024 * 1024)
@@ -808,7 +856,7 @@ def benchmark_edge_quantization(
     # (b) Dynamic-Range INT8 Quantization (Raspberry Pi default)
     conv_int8 = tf.lite.TFLiteConverter.from_keras_model(infer_model)
     conv_int8.optimizations = [tf.lite.Optimize.DEFAULT]
-    bytes_int8 = conv_int8.convert()
+    bytes_int8 = _convert_tflite_quiet(conv_int8)
     with open(tflite_int8_path, "wb") as f:
         f.write(bytes_int8)
     int8_size_mb = len(bytes_int8) / (1024 * 1024)
@@ -833,7 +881,7 @@ def benchmark_edge_quantization(
     fp32_preds = np.argmax(fp32_probs, axis=-1)
 
     def _eval_tflite_file(tflite_file):
-        interp = tf.lite.Interpreter(model_path=tflite_file, num_threads=4)
+        interp = _create_tflite_interpreter(tflite_file, num_threads=4)
         interp.allocate_tensors()
         in_idx = interp.get_input_details()[0]["index"]
         out_idx = interp.get_output_details()[0]["index"]
@@ -925,11 +973,17 @@ def benchmark_edge_quantization(
     ax_s = axes[2]
     fp32_top1_conf = np.max(fp32_probs, axis=-1) * 100.0
     int8_top1_conf = np.take_along_axis(int8_probs, fp32_preds[:, None], axis=-1).squeeze() * 100.0
-    max_abs_diff = float(np.max(np.abs(fp32_top1_conf - int8_top1_conf)))
+    abs_diffs = np.abs(fp32_top1_conf - int8_top1_conf)
+    median_abs_diff = float(np.median(abs_diffs))
+    max_abs_diff = float(np.max(abs_diffs))
 
     ax_s.scatter(fp32_top1_conf, int8_top1_conf, alpha=0.65, color="#1f77b4", edgecolors="k", s=35)
     ax_s.plot([0, 100], [0, 100], "r--", linewidth=1.5, label="Ideal 1:1 Parity")
-    ax_s.set_title(f"FP32 vs. INT8 Confidence Parity\n(Max Diff: {max_abs_diff:.2f}%)", fontsize=11, fontweight="bold")
+    ax_s.set_title(
+        f"FP32 vs. INT8 Confidence Parity\n(Median Diff: {median_abs_diff:.2f}% | Max: {max_abs_diff:.2f}%)",
+        fontsize=10.5,
+        fontweight="bold",
+    )
     ax_s.set_xlabel("Keras FP32 Predicted Confidence (%)")
     ax_s.set_ylabel("TFLite INT8 Predicted Confidence (%)")
     ax_s.grid(True, linestyle="--", alpha=0.4)
