@@ -8,6 +8,13 @@
   },
   "modes": [
     {
+      "name": "NEW Image Recognition (GUI)",
+      "type": "gui",
+      "workdir": "~/workspace/image_recognition/",
+      "venv": "~/venvml",
+      "command": "python src/demo-other-model.py"
+    },
+    {
       "name": "Image Recognition (GUI)",
       "type": "gui",
       "workdir": "~/workspace/image_recognition/",
