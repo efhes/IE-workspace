@@ -19,7 +19,7 @@ git pull
 step "Copiando proyectos a ~/workspace"
 mkdir -p ~/workspace
 cd ~/IE-workspace
-for p in common FER_mediapipe HAR_mediapipe HAR_inercial image_recognition; do
+for p in common FER_mediapipe HAR_mediapipe HAR_inercial HAR_INERCIAL_v2 image_recognition; do
   log "   copiando $p"
   cp -R "$p" ~/workspace/
 done
