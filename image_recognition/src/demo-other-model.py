@@ -706,7 +706,7 @@ def main():
         description="Real-time Keras 3 / TFLite Image Recognition & Spatial CAM Localization Demo."
     )
     parser.add_argument("-m", "--model", type=str, 
-        default='models/cable_jug_power_adapter_remote_ssd_disk-MobileNetV2_Aug_fp16.tflite', 
+        default='models/cable_jug_poweradapter_remote_ssddisk-MobileNetV2_Aug_fp16.tflite', 
         help="Path to trained .keras or .tflite model")
     parser.add_argument(
         "-c",
