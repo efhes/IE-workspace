@@ -1,0 +1,34 @@
+{
+  "class_names": [
+    "background",
+    "boligrafo",
+    "botella",
+    "fuet",
+    "libro",
+    "miel",
+    "moneda"
+  ],
+  "num_classes": 7,
+  "img_size": [
+    224,
+    224
+  ],
+  "model_name": "MobileNetV2_Live",
+  "model_key": "MobileNetV2_Live",
+  "head_file": "background_boligrafo_botella_fuet_libro_miel_moneda-MobileNetV2_Live.head.npz",
+  "backbone_file": "mobilenetv2_backbone_fp16.tflite",
+  "method": "logreg_l2",
+  "conf_threshold": 0.55,
+  "sim_threshold": 0.38,
+  "val_acc": 100.0,
+  "train_time_sec": 0.126,
+  "num_frames_per_class": {
+    "background": 25,
+    "boligrafo": 45,
+    "botella": 25,
+    "fuet": 25,
+    "libro": 35,
+    "miel": 25,
+    "moneda": 45
+  }
+}

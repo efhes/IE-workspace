@@ -15,6 +15,13 @@
       "command": "python src/demo-other-model.py"
     },
     {
+      "name": "Image Recognition Live Train+Reco (GUI)",
+      "type": "gui",
+      "workdir": "~/workspace/image_recognition/",
+      "venv": "~/venvml",
+      "command": "python src/live_record_train_reco.py"
+    },
+    {
       "name": "Image Recognition (GUI)",
       "type": "gui",
       "workdir": "~/workspace/image_recognition/",
@@ -43,11 +50,25 @@
       "command": "python FER_mediapipe/src/run_demo.py"
     },
     {
+      "name": "FER MediaPipe Live Train+Reco (GUI)",
+      "type": "gui",
+      "workdir": "~/workspace/FER_mediapipe/",
+      "venv": "~/venvml",
+      "command": "python src/live_record_train_reco.py"
+    },
+    {
       "name": "HAR MediaPipe (GUI)",
       "type": "gui",
       "workdir": "~/workspace/",
       "venv": "~/venvml",
       "command": "python HAR_mediapipe/src/demo-custom-dataset.py"
+    },
+    {
+      "name": "HAR MediaPipe Live Train+Reco (GUI)",
+      "type": "gui",
+      "workdir": "~/workspace/HAR_mediapipe/",
+      "venv": "~/venvml",
+      "command": "python src/live_record_train_reco.py"
     }
   ]
 }

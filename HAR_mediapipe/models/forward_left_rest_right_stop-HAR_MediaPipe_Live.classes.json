@@ -1,0 +1,26 @@
+{
+  "class_names": [
+    "forward",
+    "left",
+    "rest",
+    "right",
+    "stop"
+  ],
+  "num_classes": 5,
+  "backbone_name": "mediapipe_embedder+bio",
+  "feature_dim": 232,
+  "model_key": "HAR_MediaPipe_Live",
+  "head_file": "forward_left_rest_right_stop-HAR_MediaPipe_Live.har_head.npz",
+  "method": "logreg_l2",
+  "conf_threshold": 0.55,
+  "ood_dist_threshold": 2.6,
+  "val_acc": 100.0,
+  "train_time_sec": 0.0144,
+  "num_frames_per_class": {
+    "forward": 25,
+    "left": 25,
+    "rest": 25,
+    "right": 25,
+    "stop": 25
+  }
+}

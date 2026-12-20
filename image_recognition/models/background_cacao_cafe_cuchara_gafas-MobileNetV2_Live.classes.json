@@ -1,0 +1,30 @@
+{
+  "class_names": [
+    "background",
+    "cacao",
+    "cafe",
+    "cuchara",
+    "gafas"
+  ],
+  "num_classes": 5,
+  "img_size": [
+    224,
+    224
+  ],
+  "model_name": "MobileNetV2_Live",
+  "model_key": "MobileNetV2_Live",
+  "head_file": "background_cacao_cafe_cuchara_gafas-MobileNetV2_Live.head.npz",
+  "backbone_file": "mobilenetv2_backbone_fp16.tflite",
+  "method": "logreg_l2",
+  "conf_threshold": 0.55,
+  "sim_threshold": 0.38,
+  "val_acc": 96.0,
+  "train_time_sec": 0.041,
+  "num_frames_per_class": {
+    "background": 25,
+    "cacao": 25,
+    "cafe": 25,
+    "cuchara": 25,
+    "gafas": 25
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "class_names": [
+    "angry",
+    "happy",
+    "neutral",
+    "sad",
+    "surprise"
+  ],
+  "num_classes": 5,
+  "feature_mode": "blendshapes",
+  "feature_dim": 52,
+  "model_key": "FER_MediaPipe_Live",
+  "head_file": "angry_happy_neutral_sad_surprise-FER_MediaPipe_Live.fer_head.npz",
+  "method": "logreg_l2",
+  "conf_threshold": 0.55,
+  "ood_dist_threshold": 2.6,
+  "val_acc": 87.8,
+  "train_time_sec": 0.0069,
+  "num_frames_per_class": {
+    "angry": 35,
+    "happy": 45,
+    "neutral": 55,
+    "sad": 35,
+    "surprise": 35
+  }
+}

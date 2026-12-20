@@ -1,0 +1,40 @@
+{
+  "class_names": [
+    "background",
+    "cacao",
+    "cafe",
+    "chorradica",
+    "cuchara",
+    "gafas",
+    "granada",
+    "remote",
+    "taza",
+    "zumo"
+  ],
+  "num_classes": 10,
+  "img_size": [
+    224,
+    224
+  ],
+  "model_name": "MobileNetV2_Live",
+  "model_key": "MobileNetV2_Live",
+  "head_file": "background_cacao_cafe_chorradica_cuchara_gafas_granada_remote_taza_zumo-MobileNetV2_Live.head.npz",
+  "backbone_file": "mobilenetv2_backbone_fp16.tflite",
+  "method": "logreg_l2",
+  "conf_threshold": 0.55,
+  "sim_threshold": 0.38,
+  "val_acc": 90.0,
+  "train_time_sec": 0.064,
+  "num_frames_per_class": {
+    "background": 25,
+    "cacao": 25,
+    "cafe": 25,
+    "chorradica": 25,
+    "cuchara": 25,
+    "gafas": 25,
+    "granada": 25,
+    "remote": 25,
+    "taza": 25,
+    "zumo": 25
+  }
+}

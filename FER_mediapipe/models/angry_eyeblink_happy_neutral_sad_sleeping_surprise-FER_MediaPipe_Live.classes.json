@@ -1,0 +1,30 @@
+{
+  "class_names": [
+    "angry",
+    "eyeblink",
+    "happy",
+    "neutral",
+    "sad",
+    "sleeping",
+    "surprise"
+  ],
+  "num_classes": 7,
+  "feature_mode": "blendshapes",
+  "feature_dim": 52,
+  "model_key": "FER_MediaPipe_Live",
+  "head_file": "angry_eyeblink_happy_neutral_sad_sleeping_surprise-FER_MediaPipe_Live.fer_head.npz",
+  "method": "logreg_l2",
+  "conf_threshold": 0.55,
+  "ood_dist_threshold": 2.6,
+  "val_acc": 84.91,
+  "train_time_sec": 0.0083,
+  "num_frames_per_class": {
+    "angry": 35,
+    "eyeblink": 25,
+    "happy": 45,
+    "neutral": 55,
+    "sad": 45,
+    "sleeping": 25,
+    "surprise": 35
+  }
+}
