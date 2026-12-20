@@ -144,6 +144,8 @@ class EdgeVisionEngine:
         self.tflite_interpreter = None
         self.tflite_input_details = None
         self.tflite_output_details = None
+        self.fast_backbone = None
+        self.linear_head = None
 
         self._load_metadata_if_available()
         self._load_engine(num_threads=num_threads)
@@ -151,6 +153,8 @@ class EdgeVisionEngine:
     def _load_metadata_if_available(self):
         """Loads companion .classes.json or infers class names from the model filename."""
         base_no_ext = os.path.splitext(self.model_path)[0]
+        if base_no_ext.endswith(".head"):
+            base_no_ext = base_no_ext[:-5]
         json_cand = base_no_ext + ".classes.json"
         if os.path.exists(json_cand):
             try:
@@ -180,6 +184,18 @@ class EdgeVisionEngine:
 
     def _load_engine(self, num_threads: int = 4):
         ext = os.path.splitext(self.model_path)[1].lower()
+
+        # Fast on-device LinearProbeHead (.head.npz) paired with cached MobileNetV2 FP16 TFLite backbone
+        if ext == ".npz":
+            from fast_adapt import LinearProbeHead, MobileNetV2Backbone, DEFAULT_BACKBONE_DIR
+            self.linear_head = LinearProbeHead.load(self.model_path)
+            self.labels = list(self.linear_head.class_names)
+            self.img_size = tuple(self.linear_head.img_size)
+            backbone_cand = os.path.join(DEFAULT_BACKBONE_DIR, self.linear_head.backbone_name)
+            self.fast_backbone = MobileNetV2Backbone(backbone_path=backbone_cand, num_threads=num_threads)
+            self.backend = "tflite_linear_head"
+            print(f"⚡ Loaded On-Device TFLite Backbone + LinearProbeHead ({len(self.labels)} classes): {self.model_path}")
+            return
 
         # Prefer TFLite on Raspberry Pi if a companion .tflite file exists alongside .keras
         tflite_companion = os.path.splitext(self.model_path)[0] + ".tflite"
@@ -299,7 +315,12 @@ class EdgeVisionEngine:
         resized_rgb = cv2.resize(rgb_frame, self.img_size, interpolation=cv2.INTER_AREA)
         batch_input = np.expand_dims(resized_rgb.astype(np.float32), axis=0)
 
-        if self.backend == "keras_cam":
+        if self.backend == "tflite_linear_head":
+            conv_map, gap, _ = self.fast_backbone.extract_conv_and_gap(resized_rgb)
+            pred = self.linear_head.predict_from_conv_and_gap(conv_map, gap, conf_threshold=0.0)
+            probs = pred["probs"]
+            cam = pred["cam_map"]
+        elif self.backend == "keras_cam":
             probs_t, conv_t = self.keras_dual_fn(batch_input)
             probs = np.asarray(probs_t)[0]
             conv_map = np.asarray(conv_t)[0]  # (7, 7, 1280)
@@ -669,6 +690,7 @@ def resolve_model_path(cli_model_path: str = None) -> str:
     candidates = []
     for d in search_dirs:
         if os.path.isdir(d):
+            candidates.extend(glob.glob(os.path.join(d, "*.head.npz")))
             candidates.extend(glob.glob(os.path.join(d, "*.tflite")))
             candidates.extend(glob.glob(os.path.join(d, "*.keras")))
 
